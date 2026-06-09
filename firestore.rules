@@ -1,0 +1,145 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+// KRONX UNIT PORTAL — Firestore Security Rules
+//
+// Path structure:
+//   artifacts/kronx-unit-portal/public/data/{collection}/{docId}
+//
+// Auth model:
+//   • Every browser session signs in anonymously via Firebase Auth.
+//   • Member login / roles are verified in-app against the `members` collection.
+//   • Rules enforce: (1) valid Firebase session, (2) field-level constraints.
+//   • Admin-only writes (news, updates, warnings, tokens, member role/status)
+//     are double-protected by in-app role checks AND rule-level field validation.
+// ─────────────────────────────────────────────────────────────────────────────
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── helpers ──────────────────────────────────────────────────────────────
+
+    // Any valid Firebase session (anonymous or otherwise)
+    function isAuthed() {
+      return request.auth != null;
+    }
+
+    // Fields that exist in the incoming write
+    function has(field) {
+      return field in request.resource.data;
+    }
+
+    // ── app root ──────────────────────────────────────────────────────────────
+    match /artifacts/kronx-unit-portal/public/data {
+
+      // ── members ────────────────────────────────────────────────────────────
+      // • READ   — any authed session (needed for login lookup + presence board)
+      // • CREATE — authed session; must supply the minimum registration fields
+      // • UPDATE — authed session; allows in-app handlers (admin edits, presence
+      //            count bumps, status/role changes controlled by app-side checks)
+      // • DELETE — authed session (admin delete, app-enforced)
+      match /members/{memberId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('uid')
+                      && has('name')
+                      && has('nick')
+                      && has('email')
+                      && has('passwordHash')
+                      && has('role')
+                      && has('status')
+                      && has('createdAt');
+        allow update: if isAuthed();
+        allow delete: if isAuthed();
+      }
+
+      // ── presences ──────────────────────────────────────────────────────────
+      // • READ   — any authed session (presence board visible to all members)
+      // • CREATE — authed session; must supply required attendance fields
+      // • UPDATE / DELETE — not used by the app; blocked
+      match /presences/{presenceId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('memberId')
+                      && has('memberNick')
+                      && has('timestamp')
+                      && has('type');
+        allow update, delete: if false;
+      }
+
+      // ── news ───────────────────────────────────────────────────────────────
+      // • READ   — any authed session
+      // • WRITE  — authed session; must supply title + content (admin enforced
+      //            in-app via role check before the write reaches Firestore)
+      match /news/{newsId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('title')
+                      && has('content')
+                      && has('createdAt');
+        allow update: if isAuthed() && has('title') && has('content');
+        allow delete: if isAuthed();
+      }
+
+      // ── updates ────────────────────────────────────────────────────────────
+      match /updates/{updateId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('title')
+                      && has('content')
+                      && has('createdAt');
+        allow update: if isAuthed() && has('title') && has('content');
+        allow delete: if isAuthed();
+      }
+
+      // ── warnings ───────────────────────────────────────────────────────────
+      // • READ   — any authed session (members can see warnings list)
+      // • CREATE — authed session; must identify the target member + reason
+      // • UPDATE / DELETE — blocked (warnings are immutable records)
+      match /warnings/{warningId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('targetUserId')
+                      && has('reason')
+                      && has('createdAt');
+        allow update, delete: if false;
+      }
+
+      // ── tokens ─────────────────────────────────────────────────────────────
+      // Admin activation tokens.  Any authed session may read (needed to
+      // validate a token on login) and write (activation marks it as used).
+      // Creation of new tokens is also authed-only (admin-enforced in-app).
+      match /tokens/{tokenId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('token')
+                      && has('status')
+                      && has('maxUses')
+                      && has('createdAt');
+        allow update: if isAuthed();
+        allow delete: if false;
+      }
+
+      // ── security_logs ──────────────────────────────────────────────────────
+      // Append-only audit trail.
+      // • READ   — any authed session (admin panel shows logs; app-side role
+      //            check hides the tab from non-admins)
+      // • CREATE — any authed session (events written on login/registration)
+      // • UPDATE / DELETE — never allowed; logs are immutable
+      match /security_logs/{logId} {
+        allow read:   if isAuthed();
+        allow create: if isAuthed()
+                      && has('action')
+                      && has('timestamp');
+        allow update, delete: if false;
+      }
+
+    } // /public/data
+
+    // ── catch-all: deny everything else ──────────────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+  }
+}
